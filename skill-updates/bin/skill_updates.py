@@ -374,34 +374,66 @@ def check_plugin(p, markets):
     return report
 
 
+def market_copy(market):
+    """(folder, commit) of Claude Code's own copy of a marketplace. `claude plugin update`
+    installs from this copy, not from GitHub: the official marketplace comes from a
+    mirror (.gcs-sha) that can lag GitHub by hours, so GitHub HEAD is the wrong yardstick."""
+    folder = market.get("installLocation") or ""
+    if not os.path.isfile(os.path.join(folder, ".claude-plugin", "marketplace.json")):
+        return None, None
+    commit = None
+    try:
+        commit = open(os.path.join(folder, ".gcs-sha")).read().strip()
+    except OSError:
+        out = subprocess.run(["git", "-C", folder, "rev-parse", "HEAD"], capture_output=True, text=True, timeout=30)
+        commit = out.stdout.strip() if out.returncode == 0 else None
+    return folder, commit if commit and HEX.match(commit) else None
+
+
 def check_plugin_version(p, markets):
     pid, iv = p["id"], str(p.get("version", ""))
     name, _, mk = pid.partition("@")
     out = {"id": f"plugin:{pid}", "kind": "plugin", "name": name, "marketplace": mk, "localVersion": iv,
            "enabled": p.get("enabled", False)}
-    msrc = markets.get(mk, {}).get("source", {})
+    market = markets.get(mk, {})
+    msrc = market.get("source", {})
     market_repo = msrc.get("repo") if msrc.get("source") == "github" else None
     if not market_repo:
         return {**out, "status": "untracked", "note": "marketplace not on GitHub"}
-    catalog = json.loads(gh_file(market_repo, ".claude-plugin/marketplace.json", "HEAD"))
+    folder, market_commit = market_copy(market)
+    if not folder:
+        return {**out, "status": "error", "note": "Claude Code has no local copy of this marketplace"}
+    catalog = json.load(open(os.path.join(folder, ".claude-plugin", "marketplace.json")))
     entry = next((e for e in catalog.get("plugins", []) if e.get("name") == name), None)
     if not entry:
         return {**out, "status": "error", "note": "no longer listed in its marketplace"}
-    repo, path = parse_source(entry.get("source"), market_repo)
+    src = entry.get("source")
+    repo, path = parse_source(src, market_repo)
     if not repo:
         return {**out, "status": "untracked", "note": "source not on GitHub"}
     out["repo"], out["path"] = repo, path
+    inside = repo == market_repo and not isinstance(src, dict)
+    # The commit Claude Code would install: the marketplace copy's for a plugin inside
+    # it, else the ref the catalog pins (HEAD when it pins none).
+    pin = src.get("sha") or src.get("ref") if isinstance(src, dict) else None
+    target = market_commit if inside else (pin or "HEAD")
+    if not target:
+        return {**out, "status": "error", "note": "can't tell which commit the marketplace copy holds"}
     if HEX.match(iv):
-        cmp = gh(f"repos/{repo}/compare/{iv}...HEAD")
+        cmp = gh(f"repos/{repo}/compare/{iv}...{target}")
         head = cmp["commits"][-1]["sha"] if cmp.get("commits") else None
         touched = [f["filename"] for f in cmp.get("files", []) if not path or f["filename"].startswith(path + "/")]
         outdated = cmp.get("ahead_by", 0) > 0 and bool(touched)
         return {**out, "remoteVersion": head[:12] if head and HEX.match(head) else iv, "status": "outdated" if outdated else "current"}
     rv = entry.get("version")
     if not rv:
+        manifest = os.path.join(folder, path, ".claude-plugin", "plugin.json")
         try:
-            rv = json.loads(gh_file(repo, (path + "/" if path else "") + ".claude-plugin/plugin.json", "HEAD")).get("version")
-        except (RuntimeError, ValueError):
+            if inside:
+                rv = json.load(open(manifest)).get("version")
+            else:
+                rv = json.loads(gh_file(repo, (path + "/" if path else "") + ".claude-plugin/plugin.json", target)).get("version")
+        except (OSError, RuntimeError, ValueError):
             rv = None
     rv = str(rv) if rv is not None and SAFE_VERSION.match(str(rv)) else None
     if not rv:
@@ -421,6 +453,8 @@ def installed_plugins():
 
 def check():
     sources = load_sources()
+    # Refresh Claude Code's marketplace copies first: plugins are judged against them.
+    subprocess.run(["claude", "plugin", "marketplace", "update"], capture_output=True, timeout=120)
     try:
         markets = json.load(open(MARKETPLACES))
     except (OSError, ValueError):
@@ -462,10 +496,19 @@ def update(item_id):
         pid = item["id"]
         mk = pid.split("@")[1]
         subprocess.run(["claude", "plugin", "marketplace", "update", mk], capture_output=True, timeout=180)
-        out = subprocess.run(["claude", "plugin", "update", pid], capture_output=True, text=True, timeout=300)
+        out = subprocess.run(["claude", "plugin", "update", "--json", pid], capture_output=True, text=True, timeout=300)
+        try:
+            result = json.loads(out.stdout.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            result = {}
         if out.returncode != 0:
-            raise RuntimeError((out.stderr or out.stdout).strip().splitlines()[-1] if (out.stderr or out.stdout) else "update failed")
-        return {"ok": True, "message": f"{pid.split('@')[0]} updated: applies in your next session"}
+            raise RuntimeError(result.get("message") or ((out.stderr or out.stdout).strip().splitlines() or ["update failed"])[-1])
+        name = pid.split("@")[0]
+        # Exit 0 also means "nothing to do": say so instead of claiming an update.
+        if result.get("updateOutcome") == "up_to_date":
+            return {"ok": False, "message": f"Claude Code says it is already at {result.get('newVersion') or 'the latest version'}"}
+        new_version = result.get("newVersion")
+        return {"ok": True, "message": f"{name} updated{' to ' + str(new_version) if new_version else ''}: applies in your next session"}
 
     report = check_skill(item, load_sources())
     if report["status"] != "outdated":
