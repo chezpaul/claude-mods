@@ -2,7 +2,7 @@ export type Item = {
   id: string
   kind: 'personal' | 'claudeai' | 'plugin'
   name: string
-  status: 'outdated' | 'current' | 'untracked' | 'error'
+  status: 'outdated' | 'held' | 'current' | 'untracked' | 'error'
   localVersion?: string | null
   remoteVersion?: string | null
   remoteSha?: string
@@ -10,6 +10,8 @@ export type Item = {
   note?: string
   // Rough tokens the update adds to (or, negative, takes off) every message's listing
   tokenDelta?: number | null
+  // A held personal skill: newer on GitHub, offered again from this time (ms)
+  heldUntil?: number
 }
 
 // A claude.ai zip on the Desktop: the upstream commit it holds and where it is

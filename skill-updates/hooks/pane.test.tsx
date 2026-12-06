@@ -21,6 +21,7 @@ const REPORT: import('../types').Report = {
     { id: 'personal:swiftui-pro', kind: 'personal', name: 'swiftui-pro', status: 'outdated', localVersion: '1.1', remoteVersion: '2.0.0', remoteSha: 'def', tokenDelta: 42 },
     { id: 'plugin:code-review@claude-plugins-official', kind: 'plugin', name: 'code-review', status: 'current' },
     { id: 'personal:restore', kind: 'personal', name: 'restore', status: 'untracked', note: 'no GitHub source' },
+    { id: 'personal:rea', kind: 'personal', name: 'rea', status: 'held', localVersion: '63', remoteVersion: '63', heldUntil: Date.UTC(2026, 11, 12, 18) },
   ],
 }
 
@@ -41,6 +42,9 @@ test('the pane lists what is behind GitHub, on every surface', async ($, on) => 
     expect((await ui.find({ type: 'Text', text: /2\.5\.1 → 3\.1\.0/ }))).toBeTruthy()
     expect((await ui.find({ type: 'Text', text: /\+42 tok/ }))).toBeTruthy()
     expect((await ui.find({ type: 'Text', text: /not on GitHub: restore/ }))).toBeTruthy()
+    // Updated within the week: listed, not offered, not counted.
+    expect(await ui.find({ type: 'Button', key: 'u:personal:rea' })).toBeFalsy()
+    expect((await ui.find({ type: 'Text', text: /offered again later: rea \(Dec 12\)/ }))).toBeTruthy()
     await ui.unmount()
   }
 })

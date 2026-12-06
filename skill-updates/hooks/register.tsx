@@ -130,6 +130,10 @@ function tokens(delta: number | null | undefined) {
   return ` · ${delta > 0 ? '+' : '−'}${Math.abs(delta)} tok`
 }
 
+function day(ms: number | undefined) {
+  return ms ? new Date(ms).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : 'later'
+}
+
 function ago(ms: number) {
   const minutes = Math.round(ms / 60_000)
   if (minutes < 1) return 'just now'
@@ -190,6 +194,7 @@ export const register: Register = on => {
     const waiting = outdated.filter(i => built[i.id])
     const errors = data?.items.filter(i => i.status === 'error') ?? []
     const current = data?.items.filter(i => i.status === 'current') ?? []
+    const held = data?.items.filter(i => i.status === 'held') ?? []
     const untracked = data?.items.filter(i => i.status === 'untracked') ?? []
 
     // Work runs on a timer of its own, so a long update never holds the press.
@@ -255,7 +260,7 @@ export const register: Register = on => {
                       {KIND_LABEL[item.kind]}
                       {item.localVersion && item.remoteVersion && item.localVersion !== item.remoteVersion
                         ? ` · ${item.localVersion} → ${item.remoteVersion}`
-                        : item.remoteVersion ? ` · → ${item.remoteVersion}` : ' · newer on GitHub'}
+                        : item.remoteVersion && !item.localVersion ? ` · → ${item.remoteVersion}` : ' · newer on GitHub'}
                       {tokens(item.tokenDelta)}
                     </Text>
                   </Text>
@@ -295,6 +300,12 @@ export const register: Register = on => {
         )}
 
         {note && <Text dimColor>{note}</Text>}
+
+        {held.length > 0 && (
+          <Text dimColor>
+            Updated this week, offered again later: {held.map(i => `${i.name} (${day(i.heldUntil)})`).join(', ')}
+          </Text>
+        )}
 
         {data && (
           <Text dimColor>

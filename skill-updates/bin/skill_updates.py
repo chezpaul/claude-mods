@@ -46,6 +46,10 @@ SAFE_VERSION = re.compile(r"^[\w.+-]{1,40}$")
 SAFE_NAME = re.compile(r"^[\w.-]{1,64}$")
 CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 NOT_REPOS = {"github.com/anthropics/skills"}
+# Some upstream repos change their skill several times a day. After an update,
+# a personal skill is not offered again until this long has passed.
+HOLD_S = 7 * 24 * 60 * 60
+BACKUP_STAMP = re.compile(r"-(\d{8}-\d{6})$")
 
 
 # ---------- helpers ----------
@@ -258,7 +262,21 @@ def compared_files(files, path, skill_md_text, local_dir):
                     and not os.path.exists(os.path.join(local_dir, p)))}
 
 
-def check_skill(item, sources):
+def last_update(name):
+    """When this script last replaced a personal skill: the newest backup's timestamp, in seconds."""
+    stamps = []
+    if os.path.isdir(BACKUPS):
+        for b in os.listdir(BACKUPS):
+            m = BACKUP_STAMP.search(b)
+            if m and b[: m.start()] == name:
+                try:
+                    stamps.append(time.mktime(time.strptime(m.group(1), "%Y%m%d-%H%M%S")))
+                except ValueError:
+                    continue
+    return max(stamps, default=None)
+
+
+def check_skill(item, sources, hold=True):
     name, d = item["name"], item["dir"]
     local_md = open(os.path.join(d, "SKILL.md"), encoding="utf-8", errors="replace").read()
     out = {"id": f"{item['kind']}:{name}", "kind": item["kind"], "name": name, "localVersion": version_of(local_md)}
@@ -293,6 +311,10 @@ def check_skill(item, sources):
                   "status": "outdated" if changed else "current", "changed": changed[:20]}
         if changed:
             report["tokenDelta"] = listing_tokens(upstream_md, name) - listing_tokens(local_md, name)
+            last = last_update(name) if hold and item["kind"] == "personal" else None
+            if last and time.time() - last < HOLD_S:
+                report["status"] = "held"
+                report["heldUntil"] = int((last + HOLD_S) * 1000)
         return report
     return {**out, "status": "untracked", "note": "no GitHub source"}
 
@@ -475,7 +497,7 @@ def check():
     with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
         items = list(pool.map(run, jobs))
     items = [{k: (clean(v) if isinstance(v, str) else v) for k, v in i.items()} for i in items]
-    order = {"outdated": 0, "error": 1, "current": 2, "untracked": 3}
+    order = {"outdated": 0, "error": 1, "held": 2, "current": 3, "untracked": 4}
     items.sort(key=lambda i: (order.get(i["status"], 9), i["kind"], i["name"]))
     return {"checkedAt": int(time.time() * 1000), "items": items}
 
@@ -510,7 +532,8 @@ def update(item_id):
         new_version = result.get("newVersion")
         return {"ok": True, "message": f"{name} updated{' to ' + str(new_version) if new_version else ''}: applies in your next session"}
 
-    report = check_skill(item, load_sources())
+    # A press on Update overrides the weekly hold.
+    report = check_skill(item, load_sources(), hold=False)
     if report["status"] != "outdated":
         return {"ok": True, "message": f"{item['name']} is already current"}
     repo, sha, path = report["repo"], report["remoteSha"], report["path"]
